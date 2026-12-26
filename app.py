@@ -41,7 +41,7 @@ except ImportError:
     init_db = None
     AuthContext = None
 
-BOT_VERSION = "0.3.19"
+BOT_VERSION = "0.3.22"
 APP_DIR = os.path.dirname(__file__)
 load_dotenv(os.path.join(APP_DIR, ".env"))
 load_dotenv(os.path.join(APP_DIR, ".deploy-stamp.env"))
@@ -351,6 +351,11 @@ def _error_guidance(error_code: str) -> dict[str, Any] | None:
         return {
             "hint": "Provide a valid tenant key as tp_key (or X-TinyPeople-Key).",
             "next_step": "Run /oauth/authorize to mint a new key, then retry with ?tp_key=...",
+        }
+    if error_code == "missing_shared_secret":
+        return {
+            "hint": "This endpoint requires either tp_key (recommended) or legacy shared-secret auth.",
+            "next_step": "Get a tenant key via /oauth/link, then retry with ?tp_key=YOUR_KEY.",
         }
     if error_code == "channel_not_allowed_for_tenant":
         return {
@@ -1914,6 +1919,7 @@ def _build_help_text(base_url: str) -> str:
             "tinyPeople Discord Messages API help",
             "",
             "Quick Start for Humans:",
+            "If the bot is already in your server, run /key (or /connect) in Discord to mint a tp_key instantly (no OAuth).",
             "Just click the magic link your tinyPeople agent gives you, approve the connection in Discord",
             "(you choose which servers/channels it can see), and you will get a personal tp_key in seconds.",
             "No bot tokens or developer portal needed. Use that key to fetch messages.",
@@ -1944,6 +1950,12 @@ def _build_help_text(base_url: str) -> str:
             "Preflight checks (safe read/reply capability probe):",
             f"{base_url}/check?discord_url={sample_url}&tp_key=YOUR_KEY",
             f"{base_url}/check?channel_id=355261872024453130&message_id=1492491000873222225&tp_key=YOUR_KEY",
+            "",
+            "Discord slash commands:",
+            "/key - Mint a tenant key immediately in a server where the bot is installed (ephemeral response).",
+            "/connect - Same direct key mint in guild context; falls back to OAuth links when no guild context is available.",
+            "/check - Preflight a Discord URL and show next-step links.",
+            "/help - Show this quickstart guide.",
             "",
             "Affirm-reply (human-gated; nothing sends until you approve):",
             f"{base_url}/discord/replies/propose?channel_id=CHANNEL_ID&message_id=MESSAGE_ID&reply_message=TEXT&tp_key=YOUR_KEY",
@@ -2444,6 +2456,8 @@ def discord_interactions() -> tuple[Any, int]:
                                 return
 
                     check_url = f"{base_url}/check?discord_url={quote_plus(discord_url)}"
+                    check_url_with_key = f"{check_url}&tp_key=YOUR_KEY"
+                    connect_url = f"{base_url}/oauth/link?discord_url={quote_plus(discord_url)}"
                     if bot_can_view_channel:
                         if message_id and message_exists is False:
                             readiness = "Bot can read the channel, but that message was not found or not readable."
@@ -2464,8 +2478,10 @@ def discord_interactions() -> tuple[Any, int]:
                         f"scope={target_scope} channel_id={channel_id}",
                         f"bot_can_view_channel={str(bot_can_view_channel).lower()} channel_access_error={channel_access_error or 'none'}",
                         f"message_exists={message_exists_value} message_check_error={message_check_error or 'none'}",
-                        f"HTTP check: {check_url}",
-                        "If you still need a tenant key, run /connect.",
+                        f"HTTP check (requires auth): {check_url}",
+                        f"HTTP check with key template: {check_url_with_key}",
+                        f"Get key link: {connect_url}",
+                        "If you still need a tenant key in Discord, run /connect.",
                     ]
                     if target_scope == "dm":
                         content_lines.append(
@@ -2491,14 +2507,51 @@ def discord_interactions() -> tuple[Any, int]:
 
 
             if (
-                (command_kind == 1 and command == "connect")
+                (command_kind == 1 and command in {"connect", "key"})
                 or (command_kind == 2 and command == "tinypeople connect")
             ):
-                # Create a pairing that can be completed without copy/paste key handling.
                 interaction_user = payload.get("member") or payload.get("user") or {}
                 if isinstance(interaction_user, dict) and isinstance(interaction_user.get("user"), dict):
                     interaction_user = interaction_user.get("user") or {}
+
                 discord_user_id = str((interaction_user or {}).get("id") or "").strip()
+                discord_username = str((interaction_user or {}).get("username") or "").strip()
+                guild_id = str(payload.get("guild_id") or "").strip()
+
+                if guild_id and guild_id.isdigit():
+                    db = get_db()
+                    tenant = db.create_or_get_tenant(guild_id)
+                    tenant_id = str(tenant.get("tenant_id") or "")
+                    key_id, raw_key = db.mint_api_key(
+                        tenant_id,
+                        label="discord-slash-key",
+                        owner_user_id=discord_user_id,
+                        owner_username=discord_username,
+                    )
+                    channels_list_url = f"{base_url}/channels/list?tp_key={raw_key}"
+                    check_template = f"{base_url}/check?discord_url=https://discord.com/channels/{guild_id}/CHANNEL_ID&tp_key={raw_key}"
+
+                    content = "\n".join(
+                        [
+                            "tinyPeople key issued (no OAuth needed).",
+                            f"guild_id={guild_id} tenant_id={tenant_id}",
+                            f"key_id={key_id}",
+                            f"tp_key={raw_key}",
+                            "Keep this key secret. Anyone with this key can use your tenant API access.",
+                            f"Channels list: {channels_list_url}",
+                            f"Check template: {check_template}",
+                            "To rotate later, run /key again.",
+                        ]
+                    )
+                    _mark_interaction(
+                        status="responded",
+                        response_type=4,
+                        handler="key_direct" if command == "key" else ("connect_context_direct" if command_kind == 2 else "connect_direct"),
+                        processing_ms=_finalize_timing(),
+                    )
+                    return jsonify({"type": 4, "data": {"content": content, "flags": 64}}), 200
+
+                # Fallback for non-guild contexts: use OAuth pairing links.
                 random_tail = secrets.token_urlsafe(8)
                 if discord_user_id:
                     pairing_id = f"tp-dc-{discord_user_id[-6:]}-{random_tail}"
@@ -2512,17 +2565,17 @@ def discord_interactions() -> tuple[Any, int]:
 
                 content = "\n".join(
                     [
-                        "Connect tinyPeople in 3 steps:",
+                        "No guild context was provided, so this flow falls back to OAuth pairing:",
                         f"1) Open this link and approve: {authorize_url}",
                         f"2) Poll status: {status_url}",
                         f"3) Claim key when ready: {claim_url}",
-                        "No key copy/paste by the user is required.",
+                        "Tip: run /key inside a Discord server where tinyPeople is installed to mint a key instantly.",
                     ]
                 )
                 _mark_interaction(
                     status="responded",
                     response_type=4,
-                    handler="connect_context" if command_kind == 2 else "connect",
+                    handler="connect_context" if command_kind == 2 else ("key" if command == "key" else "connect"),
                     processing_ms=_finalize_timing(),
                 )
                 return jsonify({"type": 4, "data": {"content": content, "flags": 64}}), 200
@@ -2661,7 +2714,12 @@ def discord_commands_sync() -> tuple[Any, int]:
         },
         {
             "name": "connect",
-            "description": "Generate a one-click OAuth connect flow",
+            "description": "Get a tenant key (direct in-server, OAuth fallback)",
+            "type": 1,
+        },
+        {
+            "name": "key",
+            "description": "Mint a tenant key for this server (ephemeral)",
             "type": 1,
         },
         {
@@ -3559,6 +3617,22 @@ def check_target() -> tuple[Any, int]:
         guidance = _error_guidance(exc.message)
         if guidance:
             payload.update(guidance)
+
+        base_url = TP_BASE_URL or request.url_root.rstrip("/")
+        if exc.message in {"missing_shared_secret", "missing_api_key", "invalid_api_key", "missing_digest", "invalid_digest"}:
+            check_target = request.args.get("discord_url", "").strip()
+            if check_target:
+                payload["auth_help"] = {
+                    "oauth_link_url": f"{base_url}/oauth/link?discord_url={quote_plus(check_target)}",
+                    "check_with_tp_key_template": f"{base_url}/check?discord_url={quote_plus(check_target)}&tp_key=YOUR_KEY",
+                    "note": "Use oauth_link_url to mint a tenant key, then retry with check_with_tp_key_template.",
+                }
+            else:
+                payload["auth_help"] = {
+                    "oauth_link_url": f"{base_url}/oauth/link",
+                    "check_with_tp_key_template": f"{base_url}/check?channel_id=CHANNEL_ID&tp_key=YOUR_KEY",
+                    "note": "Use oauth_link_url to mint a tenant key, then retry with check_with_tp_key_template.",
+                }
         return jsonify(payload), exc.status_code
 @app.route("/image-chunk", methods=["GET"])
 def get_image_chunk() -> tuple[Any, int]:

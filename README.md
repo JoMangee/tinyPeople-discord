@@ -176,7 +176,9 @@ The raw API key is only retrievable once and is not stored in plaintext.
 Discord UI hook:
 
 - Register slash commands with `GET /discord/commands/sync`.
-- Use `/connect` inside Discord to generate an ephemeral authorize/status/claim flow message.
+- Use `/key` inside a Discord server where tinyPeople is installed to mint a tenant `tp_key` immediately (ephemeral response, no OAuth browser step).
+- Use `/connect` for the same direct in-server key mint path; it falls back to OAuth authorize/status/claim links only when no guild context is available.
+- Use `/check discord_url:...` for preflight readability/readiness checks before `/messages` or reply operations.
 
 ## Health and Telemetry
 

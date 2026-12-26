@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.22 — 2026-12-26
+
+### Changed
+- `/help` output now documents the Discord slash command set explicitly (`/key`, `/connect`, `/check`, `/help`) and clarifies that `/key` and `/connect` mint tenant keys directly in guild context.
+- `README.md` Discord UI section now matches runtime behavior: `/key` and `/connect` direct key minting with OAuth fallback only when no guild context is present.
+
+## 0.3.21 — 2026-12-26
+
+### Added
+- New Discord slash command `/key` to mint a tenant `tp_key` directly from signed Discord interaction context when run in a guild where the bot is installed (no OAuth browser step).
+
+### Changed
+- `/connect` slash flow now mints and returns a tenant key immediately in guild context, with OAuth pairing kept as fallback only when no guild context is available.
+- `/discord/commands/sync` command registration now includes `/key`, and updates `/connect` description to reflect direct in-server key issuance.
+- `/help` quick-start text now explains the direct `/key`/`/connect` path for already-installed servers.
+
+## 0.3.20 — 2026-12-26
+
+### Changed
+- `/check` slash follow-up now clearly states that the HTTP `/check` link requires auth and includes clickable onboarding links: an `oauth/link` URL plus a `tp_key` retry template.
+- `GET /check` auth failures (for example `missing_shared_secret`) now return machine-readable `auth_help` guidance with key-mint and retry URLs, so agents can recover automatically.
+
 ## 0.3.19 — 2026-12-26
 
 ### Fixed
