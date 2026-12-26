@@ -13,12 +13,12 @@ from datetime import datetime, timezone
 import hmac
 import hashlib
 import html
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus
 import json
 import os
 import re
 import secrets
-from threading import Lock
+from threading import Lock, Thread
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -41,7 +41,7 @@ except ImportError:
     init_db = None
     AuthContext = None
 
-BOT_VERSION = "0.3.18"
+BOT_VERSION = "0.3.19"
 APP_DIR = os.path.dirname(__file__)
 load_dotenv(os.path.join(APP_DIR, ".env"))
 load_dotenv(os.path.join(APP_DIR, ".deploy-stamp.env"))
@@ -1757,6 +1757,34 @@ def _extract_mentioned_user_ids(content: str) -> list[str]:
     return mentioned_ids
 
 
+def _send_discord_interaction_followup(
+    application_id: str,
+    interaction_token: str,
+    content: str,
+    *,
+    ephemeral: bool = True,
+) -> None:
+    """Send a follow-up message for a deferred Discord interaction."""
+    app_id = str(application_id or "").strip()
+    token = str(interaction_token or "").strip()
+    if not app_id or not token:
+        return
+
+    payload: dict[str, Any] = {"content": content}
+    if ephemeral:
+        payload["flags"] = 64
+
+    try:
+        requests.post(
+            f"https://discord.com/api/v10/webhooks/{app_id}/{token}",
+            headers={"Content-Type": "application/json"},
+            json=payload,
+            timeout=DISCORD_HTTP_TIMEOUT_SECONDS,
+        )
+    except requests.RequestException:
+        return
+
+
 def _post_discord_message_reply(
     channel_id: str,
     reference_message_id: str,
@@ -2339,6 +2367,8 @@ def discord_interactions() -> tuple[Any, int]:
 
             if command_kind == 1 and command == "check":
                 base_url = TP_BASE_URL or request.url_root.rstrip("/")
+                application_id = str(payload.get("application_id") or "").strip()
+                interaction_token = str(payload.get("token") or "").strip()
                 discord_url = str(option_values.get("discord_url") or "").strip()
                 if not discord_url:
                     content = "Use /check discord_url:https://discord.com/channels/GUILD/CHANNEL[/MESSAGE]"
@@ -2368,72 +2398,97 @@ def discord_interactions() -> tuple[Any, int]:
                 channel_id = _validate_channel_id(parsed.get("channel_id"))
                 message_id = _validate_message_id(parsed.get("message_id"))
 
-                bot_can_view_channel = False
-                channel_access_error: str | None = None
-                message_exists: bool | None = None
-                message_check_error: str | None = None
+                def _run_check_followup() -> None:
+                    bot_can_view_channel = False
+                    channel_access_error: str | None = None
+                    message_exists: bool | None = None
+                    message_check_error: str | None = None
 
-                try:
-                    _fetch_discord_channel(channel_id)
-                    bot_can_view_channel = True
-                except ApiError as exc:
-                    if exc.message in {"discord_channel_not_found", "discord_forbidden_channel"}:
-                        channel_access_error = exc.message
-                    else:
-                        raise
-
-                if message_id and bot_can_view_channel:
                     try:
-                        _fetch_discord_message_by_id(channel_id, message_id)
-                        message_exists = True
+                        _fetch_discord_channel(channel_id)
+                        bot_can_view_channel = True
                     except ApiError as exc:
-                        if exc.message in {
-                            "discord_message_not_found",
-                            "discord_channel_not_found",
-                            "discord_forbidden_message",
-                            "discord_forbidden_channel",
-                        }:
-                            message_exists = False
-                            message_check_error = exc.message
+                        if exc.message in {"discord_channel_not_found", "discord_forbidden_channel"}:
+                            channel_access_error = exc.message
                         else:
-                            raise
+                            _send_discord_interaction_followup(
+                                application_id,
+                                interaction_token,
+                                f"/check failed: {exc.message}",
+                                ephemeral=True,
+                            )
+                            _mark_interaction(status="check_failed", error=exc.message, handler="check")
+                            return
 
-                check_url = f"{base_url}/check?discord_url={quote_plus(discord_url)}"
-                if bot_can_view_channel:
-                    if message_id and message_exists is False:
-                        readiness = "Bot can read the channel, but that message was not found or not readable."
+                    if message_id and bot_can_view_channel:
+                        try:
+                            _fetch_discord_message_by_id(channel_id, message_id)
+                            message_exists = True
+                        except ApiError as exc:
+                            if exc.message in {
+                                "discord_message_not_found",
+                                "discord_channel_not_found",
+                                "discord_forbidden_message",
+                                "discord_forbidden_channel",
+                            }:
+                                message_exists = False
+                                message_check_error = exc.message
+                            else:
+                                _send_discord_interaction_followup(
+                                    application_id,
+                                    interaction_token,
+                                    f"/check failed: {exc.message}",
+                                    ephemeral=True,
+                                )
+                                _mark_interaction(status="check_failed", error=exc.message, handler="check")
+                                return
+
+                    check_url = f"{base_url}/check?discord_url={quote_plus(discord_url)}"
+                    if bot_can_view_channel:
+                        if message_id and message_exists is False:
+                            readiness = "Bot can read the channel, but that message was not found or not readable."
+                        else:
+                            readiness = "Bot can read this target now."
                     else:
-                        readiness = "Bot can read this target now."
-                else:
-                    readiness = "Bot cannot read this target yet (install and permissions needed)."
+                        readiness = "Bot cannot read this target yet (install and permissions needed)."
 
-                message_exists_value = "n/a"
-                if message_exists is True:
-                    message_exists_value = "true"
-                elif message_exists is False:
-                    message_exists_value = "false"
+                    message_exists_value = "n/a"
+                    if message_exists is True:
+                        message_exists_value = "true"
+                    elif message_exists is False:
+                        message_exists_value = "false"
 
-                content_lines = [
-                    "tinyPeople /check preflight",
-                    readiness,
-                    f"scope={target_scope} channel_id={channel_id}",
-                    f"bot_can_view_channel={str(bot_can_view_channel).lower()} channel_access_error={channel_access_error or 'none'}",
-                    f"message_exists={message_exists_value} message_check_error={message_check_error or 'none'}",
-                    f"HTTP check: {check_url}",
-                    "If you still need a tenant key, run /connect.",
-                ]
-                if target_scope == "dm":
-                    content_lines.append(
-                        "DM URLs still require a user-bound tp_key for /messages and reply operations."
+                    content_lines = [
+                        "tinyPeople /check preflight",
+                        readiness,
+                        f"scope={target_scope} channel_id={channel_id}",
+                        f"bot_can_view_channel={str(bot_can_view_channel).lower()} channel_access_error={channel_access_error or 'none'}",
+                        f"message_exists={message_exists_value} message_check_error={message_check_error or 'none'}",
+                        f"HTTP check: {check_url}",
+                        "If you still need a tenant key, run /connect.",
+                    ]
+                    if target_scope == "dm":
+                        content_lines.append(
+                            "DM URLs still require a user-bound tp_key for /messages and reply operations."
+                        )
+
+                    _send_discord_interaction_followup(
+                        application_id,
+                        interaction_token,
+                        "\n".join(content_lines),
+                        ephemeral=True,
                     )
+                    _mark_interaction(status="followup_sent", handler="check")
 
+                Thread(target=_run_check_followup, daemon=True).start()
                 _mark_interaction(
                     status="responded",
-                    response_type=4,
-                    handler="check",
+                    response_type=5,
+                    handler="check_deferred",
                     processing_ms=_finalize_timing(),
                 )
-                return jsonify({"type": 4, "data": {"content": "\n".join(content_lines), "flags": 64}}), 200
+                return jsonify({"type": 5, "data": {"flags": 64}}), 200
+
 
             if (
                 (command_kind == 1 and command == "connect")

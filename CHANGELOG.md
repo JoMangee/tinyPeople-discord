@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.19 — 2026-12-26
+
+### Fixed
+- `/check` slash command now uses a deferred interaction response (`type: 5`) and posts results as an ephemeral follow-up message, avoiding Discord command-timeout failures when upstream channel/message checks are slow.
+- Imported `quote_plus` for the `/check` slash follow-up URL builder to prevent handler exceptions.
+
 ## 0.3.18 — 2026-12-26
 
 ### Added
