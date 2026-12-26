@@ -73,6 +73,7 @@ Optional query params:
 - message_id (exact message fetch)
 - tp_image_mode=raw (include base64 image chunks)
 - tp_embed_mode=raw|structured (raw Discord embeds by default; structured is a compact projection for limited agents)
+- outputformat=html (or ouputformat=html for legacy wrappers) to render a human-readable HTML page with the raw JSON shown in a `<pre>` block
 - tp_debug=1 (when ALLOW_DEBUG_QUERY_PARAM=1)
 
 The response keeps Discord embeds in an `embeds` field. Use `tp_embed_mode=structured` for a compact embed projection; leave it unset to receive raw Discord embed JSON. When a message has no plain text content, the API falls back to a compact text summary built from embed title/description so embed-only announcements are still readable.
@@ -88,6 +89,7 @@ GET /messages?channel_id=CHANNEL_ID&message_id=MESSAGE_ID&tp_embed_mode=structur
 
 One-to-one bot DM by Discord URL:
 GET /messages?discord_url=https://discord.com/channels/@me/CHANNEL_ID/MESSAGE_ID&tp_key=YOUR_API_KEY
+GET /messages?discord_url=https://discord.com/channels/@me/CHANNEL_ID/MESSAGE_ID&outputformat=html&tp_key=YOUR_API_KEY
 ```
 
 Repo-local ingest guide: [docs/tinyPeople-discord-channel-ingest-public.md](docs/tinyPeople-discord-channel-ingest-public.md)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.14 — 2026-12-26
+
+### Added
+- `/messages` now supports `outputformat=html` (also accepts legacy typo `ouputformat=html`) to return a proper HTML page containing both a rendered message view and the raw JSON payload in a `<pre>` block.
+
 ## 0.3.12 — 2026-12-26
 
 ### Fixed

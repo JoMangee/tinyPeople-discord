@@ -41,7 +41,7 @@ except ImportError:
     init_db = None
     AuthContext = None
 
-BOT_VERSION = "0.3.12"
+BOT_VERSION = "0.3.14"
 APP_DIR = os.path.dirname(__file__)
 load_dotenv(os.path.join(APP_DIR, ".env"))
 load_dotenv(os.path.join(APP_DIR, ".deploy-stamp.env"))
@@ -498,6 +498,22 @@ def _embed_mode_requested() -> str:
         return mode
 
     raise ApiError("invalid_embed_mode", 400)
+
+
+def _output_format_requested() -> str:
+    """Return requested output format for /messages responses."""
+    mode = request.args.get("outputformat", "").strip().lower()
+    if not mode:
+        # Backward-compat typo support used by some wrappers.
+        mode = request.args.get("ouputformat", "").strip().lower()
+
+    if not mode:
+        return "json"
+
+    if mode in {"json", "html"}:
+        return mode
+
+    raise ApiError("invalid_outputformat", 400)
 
 
 def _resolve_secret_from_request() -> str:
@@ -2749,6 +2765,71 @@ def health() -> tuple[Any, int]:
     return jsonify(payload), 200
 
 
+def _render_messages_output_html(payload: Any, title: str = "tinyPeople /messages") -> Response:
+    """Render /messages payload as an HTML page with both rendered and raw views."""
+    esc = lambda value: html.escape(str(value or ""), quote=True)
+
+    if isinstance(payload, dict) and isinstance(payload.get("messages"), list):
+        messages = payload.get("messages")
+    elif isinstance(payload, list):
+        messages = payload
+    else:
+        messages = []
+
+    cards: list[str] = []
+    for index, message in enumerate(messages, start=1):
+        if not isinstance(message, dict):
+            continue
+        author = esc(message.get("author") or message.get("username") or "unknown")
+        content = esc(message.get("content") or "")
+        timestamp = esc(message.get("timestamp") or "")
+        message_id = esc(message.get("id") or "")
+        attachments = message.get("attachments")
+        embeds = message.get("embeds")
+        attachment_count = len(attachments) if isinstance(attachments, list) else 0
+        embed_count = len(embeds) if isinstance(embeds, list) else 0
+        cards.append(
+            f"""
+<section class="msg">
+  <h3>Message {index}</h3>
+  <p><strong>Author:</strong> {author}</p>
+  <p><strong>Timestamp:</strong> {timestamp}</p>
+  <p><strong>Message ID:</strong> {message_id}</p>
+  <p><strong>Attachments:</strong> {attachment_count} | <strong>Embeds:</strong> {embed_count}</p>
+  <pre>{content}</pre>
+</section>
+""".strip()
+        )
+
+    rendered_html = "\n".join(cards) if cards else "<p>No message rows to render.</p>"
+    raw_json = html.escape(json.dumps(payload, indent=2, ensure_ascii=False), quote=False)
+
+    body = f"""
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{esc(title)}</title>
+  <style>
+    body {{ font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 1.2rem; line-height: 1.35; }}
+    h1, h2 {{ margin: 0.3rem 0 0.7rem 0; }}
+    .msg {{ border: 1px solid #d0d7de; border-radius: 8px; padding: 0.8rem; margin-bottom: 0.8rem; }}
+    pre {{ background: #f6f8fa; padding: 0.7rem; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; }}
+  </style>
+</head>
+<body>
+  <h1>{esc(title)}</h1>
+  <h2>Rendered HTML View</h2>
+  {rendered_html}
+  <h2>Raw API Response (JSON)</h2>
+  <pre>{raw_json}</pre>
+</body>
+</html>
+"""
+    return Response(body, mimetype="text/html")
+
+
 @app.route("/messages", methods=["GET"])
 def get_messages() -> tuple[Any, int]:
     """Return latest messages for a Discord channel by channel ID.
@@ -2765,11 +2846,14 @@ def get_messages() -> tuple[Any, int]:
     embed_mode = _embed_mode_requested()
     _record_message_request()
 
+    output_format = "json"
     auth_context = None
     channel_id = None
     discord_url_scope = "guild"
 
     try:
+        output_format = _output_format_requested()
+
         # Resolve API key / tenant auth context (new)
         auth_context, is_key_based = _resolve_auth_context()
 
@@ -2935,25 +3019,25 @@ def get_messages() -> tuple[Any, int]:
         return jsonify(payload), exc.status_code
 
     if debug_enabled:
-        return (
-            jsonify(
-                {
-                    "messages": messages,
-                    "debug": {
-                        "channel_id": channel_id,
-                        "message_id": message_id,
-                        "image_mode": "raw" if raw_image_mode else "off",
-                        "embed_mode": embed_mode,
-                        "limit": limit,
-                        "returned_count": len(messages),
-                        "hint": "If returned_count is 0 for a private thread, add the bot as a thread member and grant Read Message History.",
-                        "embed_hint": "Use tp_embed_mode=structured for limited agents, or leave it blank for raw embeds.",
-                    },
-                }
-            ),
-            200,
-        )
+        debug_payload = {
+            "messages": messages,
+            "debug": {
+                "channel_id": channel_id,
+                "message_id": message_id,
+                "image_mode": "raw" if raw_image_mode else "off",
+                "embed_mode": embed_mode,
+                "limit": limit,
+                "returned_count": len(messages),
+                "hint": "If returned_count is 0 for a private thread, add the bot as a thread member and grant Read Message History.",
+                "embed_hint": "Use tp_embed_mode=structured for limited agents, or leave it blank for raw embeds.",
+            },
+        }
+        if output_format == "html":
+            return _render_messages_output_html(debug_payload, title="tinyPeople /messages (debug)"), 200
+        return jsonify(debug_payload), 200
 
+    if output_format == "html":
+        return _render_messages_output_html(messages), 200
     return jsonify(messages), 200
 
 
