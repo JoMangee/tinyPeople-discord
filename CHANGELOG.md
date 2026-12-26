@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.16 — 2026-12-26
+
+### Added
+- `outputformat=html` (and legacy `ouputformat=html`) now works across JSON endpoints, rendering a readable HTML view plus the raw JSON payload in a `<pre>` block.
+
 ## 0.3.15 — 2026-12-26
 
 ### Fixed

@@ -41,7 +41,7 @@ except ImportError:
     init_db = None
     AuthContext = None
 
-BOT_VERSION = "0.3.15"
+BOT_VERSION = "0.3.16"
 APP_DIR = os.path.dirname(__file__)
 load_dotenv(os.path.join(APP_DIR, ".env"))
 load_dotenv(os.path.join(APP_DIR, ".deploy-stamp.env"))
@@ -514,6 +514,19 @@ def _output_format_requested() -> str:
         return mode
 
     raise ApiError("invalid_outputformat", 400)
+
+
+def _output_format_query_value() -> str:
+    """Return requested output format from query params (incl. legacy typo)."""
+    mode = request.args.get("outputformat", "").strip().lower()
+    if not mode:
+        mode = request.args.get("ouputformat", "").strip().lower()
+    return mode
+
+
+def _html_output_requested() -> bool:
+    """True when caller requested an HTML rendering of a JSON payload."""
+    return _output_format_query_value() == "html"
 
 
 def _resolve_secret_from_request() -> str:
@@ -2847,6 +2860,87 @@ def _render_messages_output_html(payload: Any, title: str = "tinyPeople /message
 </html>
 """
     return Response(body, mimetype="text/html")
+
+
+def _render_json_value_html(value: Any) -> str:
+    """Render a JSON-compatible value into simple human-readable HTML."""
+    esc = lambda item: html.escape(str(item), quote=True)
+    if isinstance(value, dict):
+        if not value:
+            return "<p>{}</p>"
+        rows: list[str] = []
+        for key, nested in value.items():
+            rows.append(
+                f"<tr><th>{esc(key)}</th><td>{_render_json_value_html(nested)}</td></tr>"
+            )
+        return "<table><tbody>" + "".join(rows) + "</tbody></table>"
+    if isinstance(value, list):
+        if not value:
+            return "<p>[]</p>"
+        items = "".join(f"<li>{_render_json_value_html(item)}</li>" for item in value)
+        return f"<ol>{items}</ol>"
+    if value is None:
+        return "<code>null</code>"
+    if isinstance(value, bool):
+        return f"<code>{str(value).lower()}</code>"
+    if isinstance(value, (int, float)):
+        return f"<code>{value}</code>"
+    return f"<pre>{esc(value)}</pre>"
+
+
+def _render_generic_output_html(payload: Any, *, title: str) -> Response:
+    """Render any JSON response as HTML with rendered and raw views."""
+    esc = lambda value: html.escape(str(value or ""), quote=True)
+    rendered_html = _render_json_value_html(payload)
+    raw_json = html.escape(json.dumps(payload, indent=2, ensure_ascii=False), quote=False)
+    body = f"""
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{esc(title)}</title>
+  <style>
+    body {{ font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 1.2rem; line-height: 1.35; }}
+    h1, h2 {{ margin: 0.3rem 0 0.7rem 0; }}
+    table {{ border-collapse: collapse; width: 100%; margin-bottom: 0.7rem; }}
+    th, td {{ border: 1px solid #d0d7de; padding: 0.45rem 0.55rem; text-align: left; vertical-align: top; }}
+    th {{ width: 24%; background: #f6f8fa; }}
+    ol {{ margin: 0 0 0 1.2rem; padding: 0; }}
+    li {{ margin: 0.25rem 0; }}
+    pre {{ background: #f6f8fa; padding: 0.7rem; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; }}
+    code {{ background: #f6f8fa; padding: 0.08rem 0.3rem; border-radius: 4px; }}
+  </style>
+</head>
+<body>
+  <h1>{esc(title)}</h1>
+  <h2>Rendered HTML View</h2>
+  {rendered_html}
+  <h2>Raw API Response (JSON)</h2>
+  <pre>{raw_json}</pre>
+</body>
+</html>
+"""
+    return Response(body, mimetype="text/html")
+
+
+@app.after_request
+def _render_html_for_json_when_requested(response: Response) -> Response:
+    """Auto-render JSON responses as HTML when outputformat=html is requested."""
+    if not _html_output_requested():
+        return response
+    if request.method == "HEAD" or response.status_code in {204, 304}:
+        return response
+    if response.mimetype != "application/json":
+        return response
+
+    payload = response.get_json(silent=True)
+    if payload is None:
+        return response
+
+    page = _render_generic_output_html(payload, title=f"tinyPeople {request.path}")
+    page.status_code = response.status_code
+    return page
 
 
 @app.route("/messages", methods=["GET"])
