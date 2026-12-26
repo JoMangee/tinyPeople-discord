@@ -127,6 +127,27 @@
 - /privacy updated: pending proposals hold source context and the proposed reply until approved, expired, or deleted.
 - Hardened Discord slash payload parsing for type 2 interactions; enforced signature validation for PING interactions.
 
+## 0.3.6 — 2026-08-08
+
+### Changed
+- BOT_VERSION bumped to 0.3.6.
+- Added Discord interactions endpoint aliases for routing compatibility (`/discord/interactions`, `/discord/interactions/`, `/api/discord/interactions`).
+- Hardened Discord slash payload parsing for type-2 command interactions.
+- Enforced signature validation for Discord PING interactions.
+
+## 0.3.5 — 2026-08-08
+
+### Changed
+- BOT_VERSION bumped to 0.3.5.
+- Added seamless OAuth pairing helper flow (`/oauth/link`, `/oauth/status`) for agent-driven connection UX.
+- Added Discord `/connect` slash command flow to return authorize/status/claim links in-chat.
+
+## 0.3.4 — 2026-09-08
+
+### Added
+- Initial human-gated affirm-reply workflow (`/discord/replies/propose` + review/approve flow) with explicit operator confirmation before send.
+- Early docs/help updates for the affirm-reply flow.
+
 ## 0.3.3 — 2026-07-19
 
 ### Changed
