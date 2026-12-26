@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.15 — 2026-12-26
+
+### Fixed
+- Discord reply send payload now uses explicit `allowed_mentions.users` IDs with `parse: []`, preventing `Invalid Form Body` validation failures caused by mixed mention parsing modes.
+- Reply payload mention allowlist now includes IDs detected from `<@...>` and `<@!...>` tokens in composed content, so bot mentions are allowed alongside normal user mentions.
+
 ## 0.3.14 — 2026-12-26
 
 ### Added

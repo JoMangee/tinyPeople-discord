@@ -41,7 +41,7 @@ except ImportError:
     init_db = None
     AuthContext = None
 
-BOT_VERSION = "0.3.14"
+BOT_VERSION = "0.3.15"
 APP_DIR = os.path.dirname(__file__)
 load_dotenv(os.path.join(APP_DIR, ".env"))
 load_dotenv(os.path.join(APP_DIR, ".deploy-stamp.env"))
@@ -1726,6 +1726,19 @@ def _compose_reply_content(user_id: str, status: dict[str, Any], custom_reply_me
     return f"<@{user_id}> {_build_activity_reply_text(status)}" if user_id else _build_activity_reply_text(status)
 
 
+def _extract_mentioned_user_ids(content: str) -> list[str]:
+    """Return unique Discord mention IDs from <@...> or <@!...> tokens."""
+    mentioned_ids: list[str] = []
+    seen: set[str] = set()
+    for match in re.finditer(r"<@!?(\d+)>", content or ""):
+        mention_id = str(match.group(1) or "").strip()
+        if not mention_id or mention_id in seen:
+            continue
+        seen.add(mention_id)
+        mentioned_ids.append(mention_id)
+    return mentioned_ids
+
+
 def _post_discord_message_reply(
     channel_id: str,
     reference_message_id: str,
@@ -1741,6 +1754,12 @@ def _post_discord_message_reply(
         raise ApiError("server_missing_discord_token", 503)
 
     content = _compose_reply_content(user_id, status, custom_reply_message=custom_reply_message)
+    allowed_user_ids: list[str] = []
+    if user_id and str(user_id).strip().isdigit():
+        allowed_user_ids.append(str(user_id).strip())
+    for mention_id in _extract_mentioned_user_ids(content):
+        if mention_id not in allowed_user_ids:
+            allowed_user_ids.append(mention_id)
 
     try:
         response = requests.post(
@@ -1756,8 +1775,8 @@ def _post_discord_message_reply(
                     "channel_id": channel_id,
                 },
                 "allowed_mentions": {
-                    "parse": ["users"],
-                    "users": [user_id] if user_id else [],
+                    "parse": [],
+                    "users": allowed_user_ids,
                     "replied_user": True,
                 },
             },
