@@ -1,6 +1,6 @@
 # tinyPeople Discord Messages API
 
-**Version 0.3.12** — see [CHANGELOG.md](CHANGELOG.md) for history.
+**Version 0.3.17** — see [CHANGELOG.md](CHANGELOG.md) for history.
 
 A Flask API that reads Discord channel messages via a bot token kept server-side.
 
@@ -16,6 +16,7 @@ Try it now: ask your tinyNature for a pairing link and you're good to go.
 ## Core Endpoints
 
 - GET /messages
+- GET /check
 - GET /image-chunk
 - GET /health
 - GET /discord/mentions/respond
@@ -96,6 +97,19 @@ Repo-local ingest guide: [docs/tinyPeople-discord-channel-ingest-public.md](docs
 
 API key requests are tenant-scoped. A key can only access channels granted to its tenant.
 
+## Check Endpoint (Preflight)
+
+Use `GET /check` to test readiness before `/messages`.
+
+Examples:
+
+```text
+GET /check?discord_url=https://discord.com/channels/GUILD_ID/CHANNEL_ID/MESSAGE_ID&tp_key=YOUR_API_KEY
+GET /check?channel_id=CHANNEL_ID&message_id=MESSAGE_ID&tp_key=YOUR_API_KEY
+GET /check?discord_url=https://discord.com/channels/@me/CHANNEL_ID/MESSAGE_ID&tp_key=YOUR_API_KEY
+```
+
+`/check` does **not** send messages. It reports whether the bot can see the target, whether the tenant key can use it now, whether OAuth is still required, and what next step to take (for example `/channels/grant` vs re-running `/oauth/link`).
 ## Human-Gated Discord Replies
 
 Agents create a pending proposal with an API key:
@@ -399,3 +413,6 @@ python app.py
 - Keep your real host-specific deployment file in a local gitignored override (for example `.cpanel.yml.USERNAME`).
 - Keep host-specific secrets and SSH details in local gitignored files only.
 - Use ops/scripts/Use-TinyPeopleRepoEnv.ps1 for repository-local SSH environment setup.
+
+
+

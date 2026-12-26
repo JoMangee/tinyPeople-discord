@@ -41,7 +41,7 @@ except ImportError:
     init_db = None
     AuthContext = None
 
-BOT_VERSION = "0.3.16"
+BOT_VERSION = "0.3.18"
 APP_DIR = os.path.dirname(__file__)
 load_dotenv(os.path.join(APP_DIR, ".env"))
 load_dotenv(os.path.join(APP_DIR, ".deploy-stamp.env"))
@@ -286,6 +286,11 @@ def _error_guidance(error_code: str) -> dict[str, Any] | None:
         return {
             "hint": "discord_url must be a Discord channel/message link.",
             "next_step": "Use: https://discord.com/channels/GUILD_ID/CHANNEL_ID[/MESSAGE_ID] or https://discord.com/channels/@me/CHANNEL_ID[/MESSAGE_ID]",
+        }
+    if error_code == "invalid_guild_id":
+        return {
+            "hint": "guild_id must be a numeric Discord guild ID.",
+            "next_step": "Retry with guild_id=123... or remove guild_id and use discord_url.",
         }
     if error_code == "dm_url_requires_api_key":
         return {
@@ -1908,6 +1913,9 @@ def _build_help_text(base_url: str) -> str:
             f"{base_url}/messages?channel_id=355261872024453130&message_id=1492491000873222225&tp_key=YOUR_KEY",
             f"{base_url}/messages?discord_url={sample_url}&tp_key=YOUR_KEY",
             f"{base_url}/messages?discord_url={sample_url}&tp_key=YOUR_KEY&tp_debug=1",
+            "Preflight checks (safe read/reply capability probe):",
+            f"{base_url}/check?discord_url={sample_url}&tp_key=YOUR_KEY",
+            f"{base_url}/check?channel_id=355261872024453130&message_id=1492491000873222225&tp_key=YOUR_KEY",
             "",
             "Affirm-reply (human-gated; nothing sends until you approve):",
             f"{base_url}/discord/replies/propose?channel_id=CHANNEL_ID&message_id=MESSAGE_ID&reply_message=TEXT&tp_key=YOUR_KEY",
@@ -2300,6 +2308,17 @@ def discord_interactions() -> tuple[Any, int]:
                 command_kind = 1
 
             _mark_interaction(command=command, command_type=command_kind)
+            raw_options = data.get("options")
+            option_values: dict[str, Any] = {}
+            if isinstance(raw_options, list):
+                for item in raw_options:
+                    if not isinstance(item, dict):
+                        continue
+                    option_name = str(item.get("name") or "").strip().lower()
+                    if not option_name:
+                        continue
+                    option_values[option_name] = item.get("value")
+
             if command_kind == 1 and command == "help":
                 base_url = TP_BASE_URL or request.url_root.rstrip("/")
                 content = _build_help_text(base_url)
@@ -2317,6 +2336,104 @@ def discord_interactions() -> tuple[Any, int]:
                     processing_ms=_finalize_timing(),
                 )
                 return jsonify({"type": 4, "data": {"content": content}}), 200
+
+            if command_kind == 1 and command == "check":
+                base_url = TP_BASE_URL or request.url_root.rstrip("/")
+                discord_url = str(option_values.get("discord_url") or "").strip()
+                if not discord_url:
+                    content = "Use /check discord_url:https://discord.com/channels/GUILD/CHANNEL[/MESSAGE]"
+                    _mark_interaction(
+                        status="responded",
+                        response_type=4,
+                        handler="check_missing_url",
+                        processing_ms=_finalize_timing(),
+                    )
+                    return jsonify({"type": 4, "data": {"content": content, "flags": 64}}), 200
+
+                parsed = _parse_discord_url(discord_url)
+                if not parsed:
+                    content = (
+                        "Invalid Discord URL. Expected https://discord.com/channels/GUILD/CHANNEL[/MESSAGE] "
+                        "or https://discord.com/channels/@me/CHANNEL[/MESSAGE]."
+                    )
+                    _mark_interaction(
+                        status="responded",
+                        response_type=4,
+                        handler="check_invalid_url",
+                        processing_ms=_finalize_timing(),
+                    )
+                    return jsonify({"type": 4, "data": {"content": content, "flags": 64}}), 200
+
+                target_scope = str(parsed.get("scope") or "guild")
+                channel_id = _validate_channel_id(parsed.get("channel_id"))
+                message_id = _validate_message_id(parsed.get("message_id"))
+
+                bot_can_view_channel = False
+                channel_access_error: str | None = None
+                message_exists: bool | None = None
+                message_check_error: str | None = None
+
+                try:
+                    _fetch_discord_channel(channel_id)
+                    bot_can_view_channel = True
+                except ApiError as exc:
+                    if exc.message in {"discord_channel_not_found", "discord_forbidden_channel"}:
+                        channel_access_error = exc.message
+                    else:
+                        raise
+
+                if message_id and bot_can_view_channel:
+                    try:
+                        _fetch_discord_message_by_id(channel_id, message_id)
+                        message_exists = True
+                    except ApiError as exc:
+                        if exc.message in {
+                            "discord_message_not_found",
+                            "discord_channel_not_found",
+                            "discord_forbidden_message",
+                            "discord_forbidden_channel",
+                        }:
+                            message_exists = False
+                            message_check_error = exc.message
+                        else:
+                            raise
+
+                check_url = f"{base_url}/check?discord_url={quote_plus(discord_url)}"
+                if bot_can_view_channel:
+                    if message_id and message_exists is False:
+                        readiness = "Bot can read the channel, but that message was not found or not readable."
+                    else:
+                        readiness = "Bot can read this target now."
+                else:
+                    readiness = "Bot cannot read this target yet (install and permissions needed)."
+
+                message_exists_value = "n/a"
+                if message_exists is True:
+                    message_exists_value = "true"
+                elif message_exists is False:
+                    message_exists_value = "false"
+
+                content_lines = [
+                    "tinyPeople /check preflight",
+                    readiness,
+                    f"scope={target_scope} channel_id={channel_id}",
+                    f"bot_can_view_channel={str(bot_can_view_channel).lower()} channel_access_error={channel_access_error or 'none'}",
+                    f"message_exists={message_exists_value} message_check_error={message_check_error or 'none'}",
+                    f"HTTP check: {check_url}",
+                    "If you still need a tenant key, run /connect.",
+                ]
+                if target_scope == "dm":
+                    content_lines.append(
+                        "DM URLs still require a user-bound tp_key for /messages and reply operations."
+                    )
+
+                _mark_interaction(
+                    status="responded",
+                    response_type=4,
+                    handler="check",
+                    processing_ms=_finalize_timing(),
+                )
+                return jsonify({"type": 4, "data": {"content": "\n".join(content_lines), "flags": 64}}), 200
 
             if (
                 (command_kind == 1 and command == "connect")
@@ -2361,7 +2478,7 @@ def discord_interactions() -> tuple[Any, int]:
                     [
                         "tinyPeople help:",
                         f"{base_url}/help",
-                        "Use /help or /connect in chat for slash command workflows.",
+                        "Use /help, /connect, or /check in chat for slash command workflows.",
                     ]
                 )
                 _mark_interaction(
@@ -2491,6 +2608,19 @@ def discord_commands_sync() -> tuple[Any, int]:
             "name": "connect",
             "description": "Generate a one-click OAuth connect flow",
             "type": 1,
+        },
+        {
+            "name": "check",
+            "description": "Preflight-check bot access for a Discord URL",
+            "type": 1,
+            "options": [
+                {
+                    "name": "discord_url",
+                    "description": "Discord channel/message URL to check",
+                    "type": 3,
+                    "required": True,
+                }
+            ],
         },
         {
             "name": "tinyPeople Connect",
@@ -3154,6 +3284,227 @@ def get_messages() -> tuple[Any, int]:
     return jsonify(messages), 200
 
 
+
+@app.route("/check", methods=["GET"])
+def check_target() -> tuple[Any, int]:
+    """Preflight check for Discord URL/channel reachability and tenant readiness.
+
+    Accepts either:
+      - discord_url=https://discord.com/channels/GUILD/CHANNEL[/MESSAGE]
+      - channel_id=... with optional message_id=... and optional guild_id=...
+
+    The endpoint does not send anything to Discord; it only checks whether the
+    current caller can use /messages for this target and reports next steps.
+    """
+    auth_context = None
+    channel_id = ""
+    guild_id = ""
+    message_id: str | None = None
+    target_scope = "guild"
+    discord_url = request.args.get("discord_url", "").strip()
+
+    try:
+        _output_format_requested()
+        auth_context, is_key_based = _resolve_auth_context()
+
+        if discord_url:
+            parsed = _parse_discord_url(discord_url)
+            if not parsed:
+                raise ApiError("invalid_discord_url", 400)
+            target_scope = str(parsed.get("scope") or "guild")
+            channel_id_raw = str(parsed.get("channel_id") or "")
+            message_id_raw = parsed.get("message_id")
+            guild_id = str(parsed.get("guild_id") or "")
+        else:
+            channel_id_raw = request.args.get("channel_id")
+            message_id_raw = request.args.get("message_id")
+            guild_id = request.args.get("guild_id", "").strip()
+
+        channel_id = _validate_channel_id(channel_id_raw)
+        message_id = _validate_message_id(message_id_raw)
+        if guild_id and not guild_id.isdigit():
+            raise ApiError("invalid_guild_id", 400)
+
+        if not is_key_based:
+            _authorize_request(channel_id, 1)
+
+        db = get_db() if get_db else None
+        key_owner_user_id = ""
+        if auth_context and auth_context.key_id and db:
+            key_info = db.get_api_key(auth_context.key_id)
+            key_owner_user_id = str((key_info or {}).get("owner_user_id") or "").strip()
+
+        channel_is_public = channel_id in TP_PUBLIC_CHANNEL_IDS
+        tenant_granted: bool | None = None
+        tenant_associated_with_guild: bool | None = None
+        tenant_allows_channel = False
+        if auth_context and auth_context.tenant_id and db and target_scope != "dm":
+            tenant_granted = db.is_channel_allowed_for_tenant(auth_context.tenant_id, channel_id)
+            tenant_allows_channel = bool(channel_is_public or tenant_granted)
+            if guild_id:
+                tenant = db.get_tenant_by_guild(guild_id)
+                tenant_associated_with_guild = bool(
+                    tenant and tenant.get("tenant_id") == auth_context.tenant_id
+                )
+
+        bot_can_view_channel = False
+        channel_type: int | None = None
+        channel_access_error: str | None = None
+        dm_owner_verified: bool | None = None
+        message_exists: bool | None = None
+        message_check_error: str | None = None
+        oauth_required = False
+        can_read_now = False
+        can_reply_now = False
+        next_steps: list[str] = []
+
+        discord_channel_payload: dict[str, Any] | None = None
+        try:
+            discord_channel_payload = _fetch_discord_channel(channel_id)
+            bot_can_view_channel = True
+            channel_type_raw = discord_channel_payload.get("type")
+            if isinstance(channel_type_raw, int):
+                channel_type = channel_type_raw
+        except ApiError as exc:
+            if exc.message in {"discord_channel_not_found", "discord_forbidden_channel"}:
+                channel_access_error = exc.message
+            else:
+                raise
+
+        if target_scope == "dm":
+            if not (auth_context and is_key_based and auth_context.key_id and db):
+                oauth_required = True
+                dm_owner_verified = False
+                next_steps.append(
+                    "Use /oauth/link to mint a bound tp_key, then retry /check with that tp_key."
+                )
+            elif not key_owner_user_id:
+                oauth_required = True
+                dm_owner_verified = False
+                next_steps.append(
+                    "This tp_key is not bound to a Discord user; mint a fresh key via /oauth/link."
+                )
+            elif bot_can_view_channel and discord_channel_payload is not None:
+                if int(discord_channel_payload.get("type", -1)) != 1:
+                    dm_owner_verified = False
+                    channel_access_error = channel_access_error or "dm_url_not_one_to_one"
+                else:
+                    recipients = discord_channel_payload.get("recipients")
+                    recipient_ids = {
+                        str(item.get("id", "")).strip()
+                        for item in recipients
+                        if isinstance(recipients, list) and isinstance(item, dict)
+                    }
+                    dm_owner_verified = key_owner_user_id in recipient_ids
+                    if not dm_owner_verified:
+                        next_steps.append(
+                            "Use the tp_key that belongs to the DM participant (owner mismatch)."
+                        )
+            can_read_now = bool(bot_can_view_channel and dm_owner_verified)
+            can_reply_now = can_read_now
+        else:
+            if auth_context and is_key_based and auth_context.tenant_id and db:
+                if not tenant_allows_channel:
+                    if guild_id and tenant_associated_with_guild:
+                        next_steps.append(
+                            f"Grant channel access first: /channels/grant?channel_id={channel_id}&tp_key=YOUR_KEY"
+                        )
+                    elif guild_id:
+                        oauth_required = True
+                        next_steps.append(
+                            "This key is not associated with that server; run /oauth/link for that server and claim a key."
+                        )
+                    else:
+                        next_steps.append(
+                            f"Grant channel access first: /channels/grant?channel_id={channel_id}&tp_key=YOUR_KEY"
+                        )
+            can_read_now = bool(
+                bot_can_view_channel
+                and (
+                    not is_key_based
+                    or not auth_context
+                    or not auth_context.tenant_id
+                    or tenant_allows_channel
+                )
+            )
+            can_reply_now = can_read_now
+
+        if message_id and bot_can_view_channel:
+            try:
+                _fetch_discord_message_by_id(channel_id, message_id)
+                message_exists = True
+            except ApiError as exc:
+                if exc.message in {
+                    "discord_message_not_found",
+                    "discord_channel_not_found",
+                    "discord_forbidden_message",
+                    "discord_forbidden_channel",
+                }:
+                    message_exists = False
+                    message_check_error = exc.message
+                else:
+                    raise
+
+        if not bot_can_view_channel and not channel_access_error:
+            next_steps.append(
+                "Install/invite the bot to the target server and ensure View Channel + Read Message History permissions."
+            )
+        if bot_can_view_channel and not can_read_now and target_scope != "dm" and auth_context and is_key_based:
+            if not tenant_allows_channel:
+                next_steps.append(
+                    "Once granted, retry /messages with channel_id or discord_url and the same tp_key."
+                )
+
+        if not next_steps and can_read_now:
+            if message_id:
+                next_steps.append("Target is ready. Call /messages with this same target and tp_key.")
+            else:
+                next_steps.append(
+                    "Target channel is reachable. Optionally add message_id for an exact message preflight."
+                )
+
+        payload: dict[str, Any] = {
+            "status": "ok",
+            "target": {
+                "scope": target_scope,
+                "discord_url": discord_url or None,
+                "guild_id": guild_id or None,
+                "channel_id": channel_id,
+                "message_id": message_id,
+            },
+            "auth": {
+                "mode": "api_key" if is_key_based else "legacy",
+                "has_tenant_key": bool(auth_context and is_key_based and auth_context.tenant_id),
+            },
+            "checks": {
+                "bot_can_view_channel": bot_can_view_channel,
+                "channel_access_error": channel_access_error,
+                "channel_type": channel_type,
+                "channel_is_public": channel_is_public,
+                "tenant_channel_granted": tenant_granted,
+                "tenant_associated_with_guild": tenant_associated_with_guild,
+                "dm_owner_verified": dm_owner_verified,
+                "message_exists": message_exists,
+                "message_check_error": message_check_error,
+                "can_read_now": can_read_now,
+                "can_reply_now": can_reply_now,
+                "oauth_required": oauth_required,
+            },
+            "next_steps": list(dict.fromkeys(next_steps)),
+        }
+
+        install_url = _build_oauth_install_url()
+        if install_url and oauth_required:
+            payload["install_url"] = install_url
+
+        return jsonify(payload), 200
+
+    except ApiError as exc:
+        payload: dict[str, Any] = {"error": exc.message}
+        guidance = _error_guidance(exc.message)
+        if guidance:
+            payload.update(guidance)
+        return jsonify(payload), exc.status_code
 @app.route("/image-chunk", methods=["GET"])
 def get_image_chunk() -> tuple[Any, int]:
     """Return a single base64 chunk of an image by URL and chunk index.
@@ -4175,3 +4526,5 @@ def discord_replies_approve():
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "8080")), debug=False)
+
+

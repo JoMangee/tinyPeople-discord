@@ -48,9 +48,19 @@ For each behavioral change, keep version signals synchronized:
 
 Operational caveat: cPanel push may require askpass/interactive credentials.
 
-## Fast Triage Checklist
+## Tooling Lessons (Avoid Flailing)
 
+- Use repo-local Python explicitly for validation: `.venv/Scripts/python.exe` (for example `-m py_compile app.py db.py`).
+- Prefer surgical edits and one change strategy per task; avoid mixing multiple ad-hoc patching methods.
+- Before editing, confirm exact insertion markers with `Select-String` or `rg` so changes are deterministic.
+- If a patch attempt fails, stop and simplify to one small hunk/section instead of retrying large multi-hunk edits.
+- Verify immediately after edits with targeted checks (`git diff -- <file>`, `Select-String` for new markers).
+- Keep PowerShell quoting simple; avoid nested quoting patterns that can corrupt patch payloads.
+
+## Fast Triage Checklist
 1. Confirm `VERSION`, `BOT_VERSION`, and changelog entry align.
 2. Confirm caller path is native route vs compatibility wrapper.
 3. For reply bugs, inspect both app handlers and DB state transitions.
 4. For expiry timing issues, compare UTC and local timestamps explicitly.
+
+

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.18 — 2026-12-26
+
+### Added
+- Added Discord slash command `/check` (with required `discord_url`) so operators can run preflight access checks directly in Discord without leaving chat.
+- `/discord/commands/sync` now registers the new `/check` slash command option schema globally.
+
+### Changed
+- Discord context-help response now points users to `/check` alongside `/help` and `/connect`.
+
+## 0.3.17 — 2026-12-26
+
+### Added
+- New `GET /check` preflight endpoint for onboarding/readiness checks: accepts `discord_url` or `channel_id` (+ optional `message_id`) and reports bot channel visibility, tenant grant readiness, DM key ownership checks, and actionable next steps before calling `/messages`.
+- `/help` now includes `/check` examples for quick capability probing.
+
 ## 0.3.16 — 2026-12-26
 
 ### Added
@@ -15,6 +30,12 @@
 
 ### Added
 - `/messages` now supports `outputformat=html` (also accepts legacy typo `ouputformat=html`) to return a proper HTML page containing both a rendered message view and the raw JSON payload in a `<pre>` block.
+
+## 0.3.13 — 2026-12-26
+
+### Fixed
+- Discord reply send payload no longer combines `allowed_mentions.parse=["users"]` with `allowed_mentions.users=[...]` in the same request, which could trigger Discord `Invalid Form Body` on approve/send; replies now use a strict explicit-user allow-list when an author snowflake exists.
+- Captured upstream Discord `errors` object in debug metadata for failed sends to make form-body validation issues diagnosable.
 
 ## 0.3.12 — 2026-12-26
 
@@ -149,3 +170,4 @@
 - TP_ENABLE_API_KEYS, TP_RATE_LIMIT_PER_MINUTE, TP_RATE_LIMIT_WINDOW_SECONDS, TP_DB_PATH env vars
 - cPanel Passenger WSGI deploy via .cpanel.yml
 - Rolling /messages request telemetry (request rate, unique hosts)
+
