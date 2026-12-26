@@ -1,6 +1,6 @@
 # tinyPeople Discord Messages API
 
-**Version 0.3.10** — see [CHANGELOG.md](CHANGELOG.md) for history.
+**Version 0.3.12** — see [CHANGELOG.md](CHANGELOG.md) for history.
 
 A Flask API that reads Discord channel messages via a bot token kept server-side.
 
@@ -110,7 +110,7 @@ GET /discord/replies/approve?proposal_id=PROPOSAL_ID&token=APPROVAL_TOKEN
 
 The review link is safe to share and preview: `GET` never sends, even if `confirm=1` is added. A human must open the review page and press **Confirm and send**, which submits an explicit `POST`. Do not put `tp_key` in the approval URL.
 
-Only one *pending* proposal is allowed per tenant+channel+message; a second `propose` call while one is pending returns `409 reply_already_pending` with the existing `proposal_id`. Resolved proposals (sent, expired, or cancelled) never block a new one.
+Only one *pending* proposal is allowed per tenant+channel+message; a second `propose` call while one is pending returns `409 reply_already_pending` with the existing `proposal_id`. Resolved proposals (sent, expired, or cancelled) never block a new one, and stale pending rows are auto-expired during `propose` once their expiry time has passed.
 
 The review page also has a **Cancel** button (POST only) with an optional feedback note, for when the human wants to reject the proposal instead of waiting for it to expire. Agents can poll the outcome (including any cancel note) with:
 
@@ -239,6 +239,10 @@ Important:
 
 - `message_ids` is the Discord message ID of the mention, not the channel ID.
 - `mode=respond` will only target messages that are still inside the scan window.
+
+## Contributor Notes
+
+Internal development/handoff guidance is kept in [docs/AGENT-HANDOFF.md](docs/AGENT-HANDOFF.md) to keep this README public-focused.
 
 Mode examples:
 

@@ -840,6 +840,21 @@ def expire_reply_proposal_if_needed(self, proposal_id, now):
     conn.commit()
     return cur.rowcount > 0
 
+def expire_reply_proposal_by_source_if_needed(self, tenant_id, channel_id, source_message_id, now):
+    """Expire any stale pending proposal for this tenant+message tuple."""
+    conn = self._get_conn()
+    cur = conn.execute(
+        """
+        UPDATE reply_proposals
+        SET status = 'expired', error = COALESCE(error, 'expired')
+        WHERE tenant_id = ? AND channel_id = ? AND source_message_id = ?
+          AND status = 'pending' AND expires_at <= ?
+        """,
+        (tenant_id, channel_id, source_message_id, now),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
 def claim_reply_proposal(self, proposal_id, now):
     conn = self._get_conn()
     cur = conn.execute(
@@ -905,6 +920,7 @@ Database.verify_reply_approval_token = verify_reply_approval_token
 Database.get_reply_proposal = get_reply_proposal
 Database.get_reply_proposal_by_source = get_reply_proposal_by_source
 Database.expire_reply_proposal_if_needed = expire_reply_proposal_if_needed
+Database.expire_reply_proposal_by_source_if_needed = expire_reply_proposal_by_source_if_needed
 Database.claim_reply_proposal = claim_reply_proposal
 Database.mark_reply_proposal_sent = mark_reply_proposal_sent
 Database.restore_reply_proposal_pending = restore_reply_proposal_pending

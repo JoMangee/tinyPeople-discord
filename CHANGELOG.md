@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.12 — 2026-12-26
+
+### Fixed
+- Expired pending reply proposals now auto-expire on `GET /discord/replies/propose` before uniqueness is enforced, so a lost approval token no longer permanently blocks re-propose after the 1-hour expiry window.
+- Prevented stale `reply_already_pending` lockouts for tenant-scoped `(tenant_id, channel_id, source_message_id)` tuples when status remained `pending` past `expires_at`.
+
 ## 0.3.11 — 2026-09-15
 
 ### Fixed

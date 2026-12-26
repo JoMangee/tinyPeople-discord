@@ -41,7 +41,7 @@ except ImportError:
     init_db = None
     AuthContext = None
 
-BOT_VERSION = "0.3.11"
+BOT_VERSION = "0.3.12"
 APP_DIR = os.path.dirname(__file__)
 load_dotenv(os.path.join(APP_DIR, ".env"))
 load_dotenv(os.path.join(APP_DIR, ".deploy-stamp.env"))
@@ -3842,6 +3842,12 @@ def discord_replies_propose():
                 Response("<p>Already replied to this message.</p>", mimetype="text/html"), 409
             )
         now = int(time.time())
+        db.expire_reply_proposal_by_source_if_needed(
+            auth_context.tenant_id,
+            channel_id,
+            source_message_id,
+            now,
+        )
         approval_token = secrets.token_urlsafe(32)
         new_proposal_id = secrets.token_urlsafe(32)
         proposal = db.create_reply_proposal(
