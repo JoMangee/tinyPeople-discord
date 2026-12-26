@@ -41,7 +41,7 @@ except ImportError:
     init_db = None
     AuthContext = None
 
-BOT_VERSION = "0.3.22"
+BOT_VERSION = "0.3.23"
 APP_DIR = os.path.dirname(__file__)
 load_dotenv(os.path.join(APP_DIR, ".env"))
 load_dotenv(os.path.join(APP_DIR, ".deploy-stamp.env"))
@@ -2510,6 +2510,7 @@ def discord_interactions() -> tuple[Any, int]:
                 (command_kind == 1 and command in {"connect", "key"})
                 or (command_kind == 2 and command == "tinypeople connect")
             ):
+                base_url = TP_BASE_URL or request.url_root.rstrip("/")
                 interaction_user = payload.get("member") or payload.get("user") or {}
                 if isinstance(interaction_user, dict) and isinstance(interaction_user.get("user"), dict):
                     interaction_user = interaction_user.get("user") or {}

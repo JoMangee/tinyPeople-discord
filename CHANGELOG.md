@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.23 — 2026-12-26
+
+### Fixed
+- Fixed Discord slash `/connect` and `/key` command handler crash (`NameError: base_url`) that caused the ephemeral "temporary command error" response; both commands now build URLs from a defined `base_url` in-handler.
+
 ## 0.3.22 — 2026-12-26
 
 ### Changed
