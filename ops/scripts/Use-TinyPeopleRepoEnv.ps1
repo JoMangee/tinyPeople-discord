@@ -3,6 +3,10 @@ param(
     [string]$HostName = "",
     [string]$HostUser = "",
     [int]$Port = 0,
+    [string]$RepoRoot = "",
+    [string]$RemoteName = "",
+    [string]$RemoteUrl = "",
+    [string]$RemoteRef = "",
     [bool]$PersistLocalGitConfig = $true,
     [switch]$Push
 )
@@ -18,8 +22,12 @@ if (-not $isAdmin -and -not $sshAgentRunning) {
 }
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$repoRoot = Resolve-Path (Join-Path $scriptDir "..\..")
-$localEnvFile = Join-Path $repoRoot "ops/.env"
+$scriptRepoRoot = (Resolve-Path (Join-Path $scriptDir "..\..")).Path
+$repoRoot = if ($RepoRoot) { (Resolve-Path -LiteralPath $RepoRoot).Path } else { $scriptRepoRoot }
+$localEnvFile = Join-Path $scriptRepoRoot "ops/.env"
+
+if (-not $RemoteName) { $RemoteName = "cpanel-tinyPeople" }
+if (-not $RemoteRef) { $RemoteRef = "master" }
 
 function Get-LocalEnvMap {
     param([string]$Path)
@@ -154,15 +162,61 @@ Write-Host ""
 function Invoke-SafeCpanelPush {
     param(
         [string]$RepoRoot,
-        [string]$RemoteName = "cpanel-tinyPeople",
-        [string]$RemoteRef = "master"
+        [string]$RemoteName,
+        [string]$RemoteRef,
+        [string]$RemoteUrl
     )
 
     $deployOverlayFile = Join-Path $RepoRoot ".cpanel.yml.local"
 
+    if ($RemoteUrl) {
+        $configuredRemotes = @(git -C $RepoRoot remote)
+        if ($configuredRemotes -contains $RemoteName) {
+            $configuredUrl = (git -C $RepoRoot remote get-url $RemoteName | Out-String).Trim()
+            if ($configuredUrl -ne $RemoteUrl) {
+                throw "Remote '$RemoteName' already points to '$configuredUrl'; refusing to replace it with '$RemoteUrl'. Choose another -RemoteName or update it manually."
+            }
+        }
+        else {
+            git -C $RepoRoot remote add $RemoteName $RemoteUrl
+            if ($LASTEXITCODE -ne 0) {
+                throw "Could not add remote '$RemoteName' to '$RepoRoot'."
+            }
+        }
+    }
+
+    function Push-TargetRef {
+        param([string]$PushRepoRoot)
+
+        if (-not $RemoteUrl) {
+            git -C $PushRepoRoot push --force-with-lease $RemoteName $RemoteRef
+            if ($LASTEXITCODE -ne 0) { throw "Push to '$RemoteName' failed." }
+            return
+        }
+
+        $destinationRef = if ($RemoteRef -match ":") { ($RemoteRef -split ":", 2)[1] } else { "refs/heads/$RemoteRef" }
+        if (-not $destinationRef.StartsWith("refs/")) {
+            $destinationRef = "refs/heads/$destinationRef"
+        }
+        $remoteRow = @(git -C $PushRepoRoot ls-remote $RemoteName $destinationRef)
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not inspect remote ref '$destinationRef' on '$RemoteName'."
+        }
+
+        if ($remoteRow.Count -gt 0) {
+            $expectedSha = ($remoteRow[0] -split "\s+")[0]
+            $lease = "--force-with-lease=${destinationRef}:$expectedSha"
+            git -C $PushRepoRoot push $lease $RemoteName $RemoteRef
+        }
+        else {
+            git -C $PushRepoRoot push $RemoteName $RemoteRef
+        }
+        if ($LASTEXITCODE -ne 0) { throw "Push to '$RemoteName' failed." }
+    }
+
     if (-not (Test-Path -LiteralPath $deployOverlayFile)) {
-        Write-Host "Local deploy override not found at .cpanel.yml.local; pushing current branch directly."
-        git -C $RepoRoot push $RemoteName $RemoteRef
+        Write-Host "Local deploy override not found at .cpanel.yml.local; pushing selected ref."
+        Push-TargetRef -PushRepoRoot $RepoRoot
         return
     }
 
@@ -213,8 +267,8 @@ function Invoke-SafeCpanelPush {
             git -C $worktreePath commit -m $overlayCommitMessage | Out-Null
         }
 
-        Write-Host "Running: git push --force-with-lease $RemoteName HEAD:$RemoteRef"
-        git -C $worktreePath push --force-with-lease $RemoteName HEAD:$RemoteRef
+        Write-Host "Pushing selected ref $RemoteRef to $RemoteName."
+        Push-TargetRef -PushRepoRoot $worktreePath
     }
     finally {
         git -C $RepoRoot worktree remove --force $worktreePath | Out-Null
@@ -227,7 +281,7 @@ function Invoke-SafeCpanelPush {
 }
 
 if ($Push) {
-    Invoke-SafeCpanelPush -RepoRoot $repoRoot -RemoteName "cpanel-tinyPeople" -RemoteRef "master"
+    Invoke-SafeCpanelPush -RepoRoot $repoRoot -RemoteName $RemoteName -RemoteRef $RemoteRef -RemoteUrl $RemoteUrl
 } else {
     Write-Host "A GUI passphrase dialog will appear when git connects. Run:"
     Write-Host "  .\ops\scripts\Use-TinyPeopleRepoEnv.ps1 -Push"
